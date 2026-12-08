@@ -1,0 +1,12 @@
+# Never commit secrets
+*.parameters.local.json
+*.secret*
+.env
+# OS / editor
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+# Lab outputs
+reports/
+test-results.xml
+*.log
