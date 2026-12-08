@@ -10,3 +10,4 @@
 reports/
 test-results.xml
 *.log
+coverage.xml

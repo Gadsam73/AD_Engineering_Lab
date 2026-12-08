@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install PSScriptAnalyzer and Pester
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module -Name PSScriptAnalyzer -MinimumVersion 1.22.0 -Scope CurrentUser
+          Install-Module -Name Pester -MinimumVersion 5.5.0 -Scope CurrentUser -SkipPublisherCheck
+
+      - name: Bicep lint
+        run: |
+          az bicep build --file infra/main.bicep --stdout > /dev/null
+          az bicep build --file infra/keyvault.bicep --stdout > /dev/null
+
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $findings = @('./scripts', './src') | ForEach-Object {
+            Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
+          }
+          $findings | Format-Table -AutoSize
+          if ($findings) { throw "$(@($findings).Count) PSScriptAnalyzer finding(s)." }
+
+      - name: Pester (unit and static tests)
+        shell: pwsh
+        run: |
+          $config = New-PesterConfiguration
+          $config.Run.Path = './tests'
+          $config.Run.Exit = $true
+          # Integration tests need a domain controller; they run on DC01 via Invoke-ADLabDirectory.ps1 -RunTests.
+          $config.Filter.ExcludeTag = 'Integration'
+          $config.TestResult.Enabled = $true
+          $config.TestResult.OutputFormat = 'JUnitXml'
+          $config.TestResult.OutputPath = 'test-results.xml'
+          $config.CodeCoverage.Enabled = $true
+          $config.CodeCoverage.Path = './src/ADLab'
+          $config.CodeCoverage.OutputPath = 'coverage.xml'
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pester-results
+          path: |
+            test-results.xml
+            coverage.xml
