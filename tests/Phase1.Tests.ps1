@@ -6,24 +6,34 @@
 
 BeforeAll {
     $repoRoot = Split-Path -Path $PSScriptRoot -Parent
-    $bicepFile = Join-Path -Path $repoRoot -ChildPath 'infra/main.bicep'
-    $armFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath 'adlab-main.json'
 
-    if (Get-Command -Name bicep -ErrorAction SilentlyContinue) {
-        bicep build $bicepFile --outfile $armFile
+    function ConvertFrom-LabBicep {
+        # Compiles a Bicep file to ARM JSON and returns the exit code, template and resources.
+        param([string] $Path)
+        $armFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath ("{0}.json" -f [System.IO.Path]::GetFileNameWithoutExtension($Path))
+        if (Get-Command -Name bicep -ErrorAction SilentlyContinue) {
+            bicep build $Path --outfile $armFile
+        }
+        else {
+            az bicep build --file $Path --outfile $armFile
+        }
+        $exitCode = $LASTEXITCODE
+        $template = Get-Content -Path $armFile -Raw | ConvertFrom-Json
+        # Bicep emits an array of resources, or an object keyed by symbolic name (languageVersion 2.0).
+        $resourceList = if ($template.resources -is [array]) {
+            @($template.resources)
+        }
+        else {
+            @($template.resources.PSObject.Properties.Value)
+        }
+        [pscustomobject]@{ ExitCode = $exitCode; Template = $template; Resources = $resourceList }
     }
-    else {
-        az bicep build --file $bicepFile --outfile $armFile
-    }
-    $script:bicepExitCode = $LASTEXITCODE
-    $script:arm = Get-Content -Path $armFile -Raw | ConvertFrom-Json
-    # Bicep emits an array of resources, or an object keyed by symbolic name (languageVersion 2.0).
-    $script:resources = if ($arm.resources -is [array]) {
-        @($arm.resources)
-    }
-    else {
-        @($arm.resources.PSObject.Properties.Value)
-    }
+
+    $main = ConvertFrom-LabBicep -Path (Join-Path -Path $repoRoot -ChildPath 'infra/main.bicep')
+    $script:bicepExitCode = $main.ExitCode
+    $script:arm = $main.Template
+    $script:resources = $main.Resources
+    $script:kv = ConvertFrom-LabBicep -Path (Join-Path -Path $repoRoot -ChildPath 'infra/keyvault.bicep')
 }
 
 Describe 'infra/main.bicep' {
@@ -60,6 +70,46 @@ Describe 'infra/main.bicep' {
 
     It 'schedules a nightly auto-shutdown' {
         $resources.type | Should -Contain 'Microsoft.DevTestLab/schedules'
+    }
+
+    It 'gives DC01 a system-assigned managed identity' {
+        $vm = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.Compute/virtualMachines' }
+        $vm.identity.type | Should -Be 'SystemAssigned'
+    }
+
+    It 'grants DC01 read-only (get) access to secrets' {
+        $policy = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.KeyVault/vaults/accessPolicies' }
+        ($policy.properties.accessPolicies[0].permissions.secrets -join ',') | Should -Be 'get'
+    }
+
+    It 'takes the admin password as a secure parameter' {
+        $arm.parameters.adminPassword.type | Should -Be 'securestring'
+    }
+}
+
+Describe 'infra/keyvault.bicep' {
+    BeforeAll {
+        $script:vault = $kv.Resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.KeyVault/vaults' }
+    }
+
+    It 'compiles' {
+        $kv.ExitCode | Should -Be 0
+    }
+
+    It 'uses the access policy model (Contributor cannot assign RBAC roles)' {
+        $vault.properties.enableRbacAuthorization | Should -BeFalse
+    }
+
+    It 'allows Key Vault references in ARM deployments' {
+        $vault.properties.enabledForTemplateDeployment | Should -BeTrue
+    }
+
+    It 'keeps soft delete on' {
+        $vault.properties.enableSoftDelete | Should -BeTrue
+    }
+
+    It 'makes no role assignments' {
+        $kv.Resources.type | Should -Not -Contain 'Microsoft.Authorization/roleAssignments'
     }
 }
 

@@ -3,8 +3,7 @@
     ExcludeRules = @(
         # Deployment scripts talk to the person running them.
         'PSAvoidUsingWriteHost',
-        # Run Command passes the DSRM and admin passwords as strings; Phase 2 moves them to Key Vault.
-        'PSAvoidUsingConvertToSecureStringWithPlainText',
-        'PSAvoidUsingPlainTextForPassword'
+        # DC01 turns the DSRM password it reads from Key Vault's REST API into a SecureString.
+        'PSAvoidUsingConvertToSecureStringWithPlainText'
     )
 }

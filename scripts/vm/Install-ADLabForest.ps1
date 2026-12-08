@@ -13,9 +13,12 @@
 .PARAMETER NetbiosName
     NetBIOS name of the domain, for example ADLAB.
 
-.PARAMETER SafeModePassword
-    Directory Services Restore Mode (DSRM) password. Passed as plain text because Run Command
-    parameters are strings; Phase 2 moves it to Azure Key Vault.
+.PARAMETER KeyVaultName
+    Lab Key Vault that holds the DSRM password. DC01 reads it with its system-assigned managed
+    identity, so no password travels in the Run Command parameters or appears in its logs.
+
+.PARAMETER SafeModeSecretName
+    Name of the Key Vault secret with the Directory Services Restore Mode (DSRM) password.
 
 .PARAMETER FunctionalLevel
     Forest and domain functional level. WinThreshold = Windows Server 2016, which is also the
@@ -32,7 +35,11 @@ param(
     [string] $NetbiosName,
 
     [Parameter(Mandatory)]
-    [string] $SafeModePassword,
+    [ValidatePattern('^[a-zA-Z0-9-]{3,24}$')]
+    [string] $KeyVaultName,
+
+    [ValidatePattern('^[a-zA-Z0-9-]{1,127}$')]
+    [string] $SafeModeSecretName = 'dsrm-password',
 
     [ValidateSet('WinThreshold', 'Win2025')]
     [string] $FunctionalLevel = 'WinThreshold',
@@ -47,6 +54,22 @@ Set-StrictMode -Version Latest
 function Write-Step {
     param([string] $Message)
     Write-Output ('[{0:u}] {1}' -f (Get-Date), $Message)
+}
+
+function Get-LabVaultSecret {
+    # Reads a Key Vault secret with the VM's managed identity (IMDS token, Key Vault REST API).
+    # Returns a SecureString; the plain value never leaves this function.
+    param(
+        [string] $VaultName,
+        [string] $SecretName
+    )
+    # Windows Server 2016 defaults to older TLS versions; Key Vault requires TLS 1.2.
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $tokenUri = 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fvault.azure.net'
+    $token = (Invoke-RestMethod -Uri $tokenUri -Headers @{ Metadata = 'true' } -UseBasicParsing).access_token
+    $secretUri = "https://$VaultName.vault.azure.net/secrets/$SecretName`?api-version=7.4"
+    $secret = Invoke-RestMethod -Uri $secretUri -Headers @{ Authorization = "Bearer $token" } -UseBasicParsing
+    ConvertTo-SecureString -String $secret.value -AsPlainText -Force
 }
 
 # DomainRole 4 = backup DC, 5 = primary DC. Already done means nothing to do.
@@ -83,6 +106,8 @@ if (-not $feature.Installed) {
 }
 
 # 3. New forest. Reboot is left to the caller.
+Write-Step "Reading DSRM password '$SafeModeSecretName' from Key Vault $KeyVaultName with the managed identity."
+$safeModePassword = Get-LabVaultSecret -VaultName $KeyVaultName -SecretName $SafeModeSecretName
 Write-Step "Promoting to first DC of forest $DomainName ($NetbiosName), functional level $FunctionalLevel."
 Import-Module ADDSDeployment
 $forestParams = @{
@@ -95,7 +120,7 @@ $forestParams = @{
     DatabasePath                  = "$($DataDriveLetter):\NTDS"
     LogPath                       = "$($DataDriveLetter):\NTDS"
     SysvolPath                    = "$($DataDriveLetter):\SYSVOL"
-    SafeModeAdministratorPassword = (ConvertTo-SecureString -String $SafeModePassword -AsPlainText -Force)
+    SafeModeAdministratorPassword = $safeModePassword
     NoRebootOnCompletion          = $true
     Force                         = $true
 }

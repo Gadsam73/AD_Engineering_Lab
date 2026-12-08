@@ -1,18 +1,25 @@
 <#
 .SYNOPSIS
-    Deploys Phase 1 of the lab end to end: network, Bastion Developer, DC01, new forest.
+    Deploys the lab end to end: Key Vault, network, Bastion Developer, DC01, new forest.
 
 .DESCRIPTION
     Runs from your workstation (PowerShell 7 + Azure CLI with Bicep). Every step is idempotent,
     so you can run it again after a failure. Needs only Contributor on the subscription or the
-    resource group: no role assignments are made.
+    resource group: no Azure role assignments are made.
+
+    No password is typed or passed on a command line:
+      - The local admin and DSRM passwords are generated once and stored in the lab Key Vault.
+      - ARM reads the admin password through a Key Vault reference at deployment time.
+      - DC01 reads the DSRM password itself with its managed identity.
 
     Steps:
       1. Create the resource group (skipped if it exists).
-      2. Deploy infra/main.bicep with Azure DNS on the VNet.
-      3. Promote DC01 to a new forest (Run Command), then restart it.
-      4. Redeploy with useDcDns=true so the VNet hands out DC01 as DNS.
-      5. Post-configuration: DNS forwarder, AD Recycle Bin, health summary.
+      2. Deploy infra/keyvault.bicep with an access policy for you.
+      3. Make sure the admin and DSRM secrets exist (generated if missing).
+      4. Deploy infra/main.bicep with Azure DNS on the VNet.
+      5. Promote DC01 to a new forest (Run Command), then restart it.
+      6. Redeploy with useDcDns=true so the VNet hands out DC01 as DNS.
+      7. Post-configuration: DNS forwarder, AD Recycle Bin, health summary.
 
 .EXAMPLE
     ./scripts/Deploy-ADLab.ps1 -WhatIf
@@ -35,16 +42,17 @@ param(
 
     [string] $AdminUsername = 'labadmin',
 
-    [securestring] $AdminPassword,
+    [string] $AdminSecretName = 'labadmin-password',
 
-    [securestring] $SafeModePassword
+    [string] $SafeModeSecretName = 'dsrm-password'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $repoRoot = Split-Path -Path $PSScriptRoot -Parent
-$template = Join-Path -Path $repoRoot -ChildPath 'infra/main.bicep'
+$mainTemplate = Join-Path -Path $repoRoot -ChildPath 'infra/main.bicep'
+$vaultTemplate = Join-Path -Path $repoRoot -ChildPath 'infra/keyvault.bicep'
 $vmScripts = Join-Path -Path $PSScriptRoot -ChildPath 'vm'
 
 function Invoke-Az {
@@ -55,6 +63,55 @@ function Invoke-Az {
         throw "az $($args[0..2] -join ' ') failed with exit code $LASTEXITCODE."
     }
     $output
+}
+
+function New-LabPassword {
+    # 24 random characters from a cryptographic generator, always meeting Windows complexity
+    # rules. Characters that need escaping in shells or URLs are left out.
+    param([ValidateRange(16, 128)] [int] $Length = 24)
+    $sets = @('ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!#%+-=?@^_')
+    $all = -join $sets
+    $chars = [System.Collections.Generic.List[char]]::new()
+    foreach ($set in $sets) {
+        $chars.Add($set[[System.Security.Cryptography.RandomNumberGenerator]::GetInt32($set.Length)])
+    }
+    while ($chars.Count -lt $Length) {
+        $chars.Add($all[[System.Security.Cryptography.RandomNumberGenerator]::GetInt32($all.Length)])
+    }
+    # Shuffle so the guaranteed characters are not always first.
+    for ($i = $chars.Count - 1; $i -gt 0; $i--) {
+        $j = [System.Security.Cryptography.RandomNumberGenerator]::GetInt32($i + 1)
+        $tmp = $chars[$i]; $chars[$i] = $chars[$j]; $chars[$j] = $tmp
+    }
+    -join $chars
+}
+
+function Set-LabSecretIfMissing {
+    # Creates a Key Vault secret only when it does not exist yet. The value goes through a
+    # temporary file, never through the command line, and the file is removed straight away.
+    param(
+        [string] $VaultName,
+        [string] $SecretName,
+        [scriptblock] $ValueFactory
+    )
+    $existing = az keyvault secret list --vault-name $VaultName --query "[?name=='$SecretName'].name" --output tsv
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not list secrets in $VaultName."
+    }
+    if ($existing) {
+        Write-Host "Secret '$SecretName' already in $VaultName."
+        return
+    }
+    $tempFile = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($tempFile, (& $ValueFactory))
+        Invoke-Az keyvault secret set --vault-name $VaultName --name $SecretName --file $tempFile `
+            --encoding utf-8 --content-type 'password' --output none | Out-Null
+        Write-Host "Secret '$SecretName' created in $VaultName."
+    }
+    finally {
+        Remove-Item -Path $tempFile -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Invoke-LabRunCommand {
@@ -89,52 +146,99 @@ function Invoke-LabRunCommand {
 }
 
 function Invoke-LabDeployment {
-    param([bool] $UseDcDns)
-    $plainAdmin = ConvertFrom-SecureString -SecureString $AdminPassword -AsPlainText
-    Invoke-Az deployment group create `
-        --resource-group $ResourceGroup `
-        --name "adlab-phase1-$(Get-Date -Format 'yyyyMMdd-HHmmss')" `
-        --template-file $template `
-        --parameters location=$Location dc01OsSku=$Dc01OsSku adminUsername=$AdminUsername `
-            "adminPassword=$plainAdmin" "useDcDns=$($UseDcDns.ToString().ToLower())" `
-        --output none | Out-Null
+    # Deploys main.bicep. The admin password is a Key Vault reference in a temporary parameters
+    # file: ARM fetches it from the vault, so it never reaches this machine.
+    param(
+        [bool] $UseDcDns,
+        [string] $VaultId,
+        [string] $VaultName
+    )
+    $parameters = @{
+        '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
+        contentVersion = '1.0.0.0'
+        parameters     = @{
+            location      = @{ value = $Location }
+            dc01OsSku     = @{ value = $Dc01OsSku }
+            adminUsername = @{ value = $AdminUsername }
+            keyVaultName  = @{ value = $VaultName }
+            useDcDns      = @{ value = $UseDcDns }
+            adminPassword = @{ reference = @{ keyVault = @{ id = $VaultId }; secretName = $AdminSecretName } }
+        }
+    }
+    $paramFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath "adlab-main.parameters.$PID.json"
+    try {
+        $parameters | ConvertTo-Json -Depth 10 | Set-Content -Path $paramFile -Encoding utf8
+        Invoke-Az deployment group create `
+            --resource-group $ResourceGroup `
+            --name "adlab-main-$(Get-Date -Format 'yyyyMMdd-HHmmss')" `
+            --template-file $mainTemplate `
+            --parameters "@$paramFile" `
+            --output none | Out-Null
+    }
+    finally {
+        Remove-Item -Path $paramFile -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # Prerequisites.
-foreach ($tool in 'az') {
-    if (-not (Get-Command -Name $tool -ErrorAction SilentlyContinue)) {
-        throw "$tool is not installed. Install the Azure CLI, then run 'az bicep install'."
-    }
+if (-not (Get-Command -Name az -ErrorAction SilentlyContinue)) {
+    throw "The Azure CLI is not installed. Install it, then run 'az bicep install'."
 }
 $account = Invoke-Az account show --output json | ConvertFrom-Json
 Write-Host "Subscription: $($account.name) ($($account.id))"
-
-if (-not $AdminPassword) {
-    $AdminPassword = Read-Host -Prompt 'Local admin / first Domain Admin password' -AsSecureString
-}
-if (-not $SafeModePassword) {
-    $SafeModePassword = Read-Host -Prompt 'DSRM (Directory Services Restore Mode) password' -AsSecureString
-}
+$deployerObjectId = Invoke-Az ad signed-in-user show --query id --output tsv
 
 # 1. Resource group.
 if ($PSCmdlet.ShouldProcess($ResourceGroup, "Create resource group in $Location")) {
     Invoke-Az group create --name $ResourceGroup --location $Location --tags project=AD_Engineering_Lab --output none | Out-Null
 }
 
-# 2. Infrastructure with Azure DNS.
-if ($PSCmdlet.ShouldProcess($ResourceGroup, 'Deploy network, Bastion Developer and DC01')) {
-    Write-Host 'Deploying infrastructure (about 5 minutes)...'
-    Invoke-LabDeployment -UseDcDns $false
+# 2. Key Vault. Its outputs are needed even under -WhatIf, so read them from the last deployment then.
+$vaultName = $null
+$vaultId = $null
+if ($PSCmdlet.ShouldProcess($ResourceGroup, 'Deploy Key Vault (access policy model)')) {
+    Write-Host 'Deploying Key Vault...'
+    $vaultOutputs = Invoke-Az deployment group create `
+        --resource-group $ResourceGroup `
+        --name 'adlab-keyvault' `
+        --template-file $vaultTemplate `
+        --parameters location=$Location deployerObjectId=$deployerObjectId `
+        --query properties.outputs --output json | ConvertFrom-Json
+    $vaultName = $vaultOutputs.keyVaultName.value
+    $vaultId = $vaultOutputs.keyVaultId.value
+    Write-Host "Key Vault: $vaultName"
 }
 
-# 3. Promotion.
+# 3. Secrets. If DC01 already exists its admin password cannot change, so ask for the current one once.
+if ($vaultName -and $PSCmdlet.ShouldProcess($vaultName, 'Create missing admin and DSRM secrets')) {
+    $dcExists = az vm list --resource-group $ResourceGroup --query "[?name=='DC01'].name" --output tsv
+    $adminFactory = if ($dcExists) {
+        {
+            $current = Read-Host -Prompt 'DC01 already exists. Enter its current admin password to store it in Key Vault' -AsSecureString
+            ConvertFrom-SecureString -SecureString $current -AsPlainText
+        }
+    }
+    else {
+        { New-LabPassword }
+    }
+    Set-LabSecretIfMissing -VaultName $vaultName -SecretName $AdminSecretName -ValueFactory $adminFactory
+    Set-LabSecretIfMissing -VaultName $vaultName -SecretName $SafeModeSecretName -ValueFactory { New-LabPassword }
+}
+
+# 4. Infrastructure with Azure DNS.
+if ($PSCmdlet.ShouldProcess($ResourceGroup, 'Deploy network, Bastion Developer and DC01')) {
+    Write-Host 'Deploying infrastructure (about 5 minutes)...'
+    Invoke-LabDeployment -UseDcDns $false -VaultId $vaultId -VaultName $vaultName
+}
+
+# 5. Promotion. DC01 reads the DSRM password from Key Vault itself.
 if ($PSCmdlet.ShouldProcess('DC01', "Promote to new forest $DomainName")) {
     Write-Host 'Promoting DC01 (about 10 minutes)...'
-    $plainDsrm = ConvertFrom-SecureString -SecureString $SafeModePassword -AsPlainText
     $promotion = Invoke-LabRunCommand -ScriptName 'Install-ADLabForest.ps1' -Parameters @(
         "DomainName=$DomainName",
         "NetbiosName=$NetbiosName",
-        "SafeModePassword=$plainDsrm"
+        "KeyVaultName=$vaultName",
+        "SafeModeSecretName=$SafeModeSecretName"
     )
     Write-Host $promotion
     if ($promotion -match 'RESULT=PromotedRestartRequired') {
@@ -143,16 +247,18 @@ if ($PSCmdlet.ShouldProcess('DC01', "Promote to new forest $DomainName")) {
     }
 }
 
-# 4. Point the VNet DNS at DC01.
+# 6. Point the VNet DNS at DC01.
 if ($PSCmdlet.ShouldProcess('vnet-adlab', 'Set DNS server to DC01')) {
     Write-Host 'Switching VNet DNS to DC01...'
-    Invoke-LabDeployment -UseDcDns $true
+    Invoke-LabDeployment -UseDcDns $true -VaultId $vaultId -VaultName $vaultName
 }
 
-# 5. Post-configuration and health summary.
+# 7. Post-configuration and health summary.
 if ($PSCmdlet.ShouldProcess('DC01', 'Post-configuration')) {
     Write-Host 'Running post-configuration...'
     Invoke-LabRunCommand -ScriptName 'Set-ADLabPostConfig.ps1' | Write-Host
 }
 
-Write-Host "Done. Connect with Bastion: Azure portal > DC01 > Connect > Bastion, user $NetbiosName\$AdminUsername."
+if (-not $vaultName) { return }
+Write-Host "Done. Connect: Azure portal > DC01 > Connect > Bastion, user $NetbiosName\$AdminUsername."
+Write-Host "Password: az keyvault secret show --vault-name $vaultName --name $AdminSecretName --query value --output tsv"

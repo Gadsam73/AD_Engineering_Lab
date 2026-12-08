@@ -1,6 +1,8 @@
 // AD Engineering Lab - Phase 1
 // Network (VNet, subnet, NSG), Azure Bastion Developer and the first domain controller (DC01),
 // with a data disk for NTDS/SYSVOL and a nightly auto-shutdown.
+// Secrets live in the Key Vault from keyvault.bicep: the admin password arrives as a Key Vault
+// reference, and DC01 reads the DSRM password itself with its managed identity.
 // Needs only the Contributor role on the resource group: no role assignments or policies.
 
 targetScope = 'resourceGroup'
@@ -27,9 +29,12 @@ param vmSize string = 'Standard_B2s'
 @description('Local administrator name. Becomes the first Domain Admin after promotion.')
 param adminUsername string = 'labadmin'
 
-@description('Local administrator password. Pass it at deploy time; never store it in the repo.')
+@description('Local administrator password. Passed as a Key Vault reference by Deploy-ADLab.ps1; never stored in the repo.')
 @secure()
 param adminPassword string
+
+@description('Name of the lab Key Vault (output of keyvault.bicep). DC01 gets read access to its secrets.')
+param keyVaultName string
 
 @description('Address space of the lab VNet.')
 param vnetAddressPrefix string = '10.0.0.0/16'
@@ -86,6 +91,8 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
         name: 'snet-tier0'
         properties: {
           addressPrefix: tier0SubnetPrefix
+          // Explicit: DC01 needs outbound access for Windows Update, activation and Key Vault.
+          defaultOutboundAccess: true
           networkSecurityGroup: {
             id: nsgTier0.id
           }
@@ -136,6 +143,10 @@ resource dc01 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   name: dc01Name
   location: location
   tags: union(tags, { role: 'domain-controller', tier: '0' })
+  // Managed identity: DC01 reads the DSRM password from Key Vault without any secret in a script.
+  identity: {
+    type: 'SystemAssigned'
+  }
   properties: {
     hardwareProfile: {
       vmSize: vmSize
@@ -216,6 +227,30 @@ resource dc01Shutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = {
     notificationSettings: {
       status: 'Disabled'
     }
+  }
+}
+
+resource vault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
+  name: keyVaultName
+}
+
+// 'add' merges this entry into the vault's access policies. Contributor can do this;
+// it is not an Azure role assignment. Read-only: DC01 can get secrets, nothing else.
+resource dc01VaultAccess 'Microsoft.KeyVault/vaults/accessPolicies@2023-07-01' = {
+  parent: vault
+  name: 'add'
+  properties: {
+    accessPolicies: [
+      {
+        tenantId: subscription().tenantId
+        objectId: dc01.identity.principalId
+        permissions: {
+          secrets: [
+            'get'
+          ]
+        }
+      }
+    ]
   }
 }
 
