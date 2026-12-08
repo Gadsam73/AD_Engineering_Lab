@@ -1,0 +1,49 @@
+SamAccountName,GivenName,Surname,Department,Title,Status
+amukamana,Aline,Mukamana,Finance,Accountant,Active
+blambert,Bruno,Lambert,HR,HR Partner,Active
+clewandowska,Claire,Lewandowska,IT,Systems Engineer,Active
+dwojcik,David,Wojcik,Sales,Account Manager,Active
+emazur,Esther,Mazur,Finance,Accountant,Active
+fkeller,Felix,Keller,HR,HR Partner,Leaver
+guwera,Grace,Uwera,IT,Systems Engineer,Active
+hweber,Hugo,Weber,Sales,Account Manager,Active
+imutoni,Ines,Mutoni,Finance,Accountant,Active
+jhabimana,Jakub,Habimana,HR,HR Partner,Active
+kschmid,Kalisa,Schmid,IT,Systems Engineer,Active
+lzielinski,Lena,Zielinski,Sales,Account Manager,Active
+mkaczmarek,Marek,Kaczmarek,Finance,Accountant,Active
+nkowalski,Nadia,Kowalski,HR,HR Partner,Active
+owisniewska,Olivier,Wisniewska,IT,Systems Engineer,Active
+pmugabo,Paula,Mugabo,Sales,Account Manager,Active
+qgasana,Quentin,Gasana,Finance,Accountant,Active
+rgirard,Rosa,Girard,HR,HR Partner,Active
+singabire,Samuel,Ingabire,IT,Systems Engineer,Active
+tfontaine,Tamara,Fontaine,Sales,Account Manager,Active
+urousseau,Uwimana,Rousseau,Finance,Accountant,Active
+vhuber,Victor,Huber,HR,HR Partner,Active
+wnowicka,Wanda,Nowicka,IT,Systems Engineer,Active
+xkaminski,Xavier,Kaminski,Sales,Account Manager,Active
+ynkurunziza,Yvette,Nkurunziza,Finance,Accountant,Active
+zbernard,Zofia,Bernard,HR,HR Partner,Active
+adubois,Adam,Dubois,IT,Systems Engineer,Active
+bniyonzima,Beata,Niyonzima,Sales,Account Manager,Active
+cmoreau,Celine,Moreau,Finance,Accountant,Active
+dmeyer,Damian,Meyer,HR,HR Partner,Active
+emukamana,Eric,Mukamana,IT,Systems Engineer,Active
+flambert,Fatima,Lambert,Sales,Account Manager,Active
+glewandowska,Gabriel,Lewandowska,Finance,Accountant,Active
+hwojcik,Hanna,Wojcik,HR,HR Partner,Active
+imazur,Ivan,Mazur,IT,Systems Engineer,Active
+jkeller,Joelle,Keller,Sales,Account Manager,Active
+kuwera,Karim,Uwera,Finance,Accountant,Active
+lweber,Laura,Weber,HR,HR Partner,Active
+mmutoni,Mugisha,Mutoni,IT,Systems Engineer,Active
+nhabimana,Nina,Habimana,Sales,Account Manager,Active
+oschmid,Oskar,Schmid,Finance,Accountant,Active
+pzielinski,Patrick,Zielinski,HR,HR Partner,Active
+rkaczmarek,Rita,Kaczmarek,IT,Systems Engineer,Active
+skowalski,Stefan,Kowalski,Sales,Account Manager,Active
+twisniewska,Teta,Wisniewska,Finance,Accountant,Active
+umugabo,Ula,Mugabo,HR,HR Partner,Active
+wgasana,Wojciech,Gasana,IT,Systems Engineer,Active
+ygirard,Yara,Girard,Sales,Account Manager,Active

@@ -70,6 +70,55 @@ Bastion Developer runs only in some regions. Poland Central is not one of them, 
 - Purge protection is off so the lab can be torn down. Turn it on in production.
 - Deployment runs from a workstation. CI only lints and tests until the subscription Owner grants a managed identity Contributor on `rg-adlab`.
 
+## Phase 2: directory as code
+
+The `ADLab` PowerShell module turns the files in `config/` into the directory. Change a file, open a
+pull request, let CI validate it, then apply it. Every function is idempotent and supports `-WhatIf`.
+
+| Config file | What it defines |
+| --- | --- |
+| `config/ous.psd1` | Tiered OU model: `Admin/Tier0-2`, `Corp` (users per department, workstations, groups), `ServiceAccounts`, `Quarantine` |
+| `config/groups.psd1` | AGDLP groups: Global role groups (`GG-Role-*`) nested into Domain Local resource groups (`DL-FS-*`), plus tier admin groups |
+| `config/users.csv` | 48 employees with department and status (`Active` or `Leaver`) |
+| `config/admins.psd1` | Separate admin accounts per tier; Tier 0 in Protected Users and marked sensitive |
+| `config/domain.psd1` | Fine-grained password policies, helpdesk delegation, redirect of new computers |
+| `config/gpos.psd1` | GPO baseline: LLMNR off, SMB signing, WDigest off and LSA protection, PowerShell logging |
+
+User lifecycle, driven by `users.csv`:
+
+- **Joiner:** a new row creates the account in `Corp/Users/<Department>` with a random password that must be changed, and adds the department role group.
+- **Mover:** changing the department moves the account and swaps the role group.
+- **Leaver:** `Status = Leaver` disables the account, moves it to `Quarantine/DisabledUsers` and removes it from every managed group.
+
+Only groups defined in config are ever removed from a user, so access granted outside the tool is
+reported as drift, not silently deleted.
+
+### Apply
+
+```powershell
+./scripts/Invoke-ADLabDirectory.ps1 -Preview     # -WhatIf on DC01: shows the plan, changes nothing
+./scripts/Invoke-ADLabDirectory.ps1 -RunTests    # applies, then runs the integration tests on DC01
+```
+
+The script validates `config/` locally first, then zips the module, config and integration tests
+and runs them on DC01 through Azure Run Command (no RDP, no file copy). It fails if any drift is
+left or any test fails. The full log stays on DC01 in `C:\ADLab\logs`.
+
+### Tests
+
+| Suite | Where it runs | What it proves |
+| --- | --- | --- |
+| `tests/unit/Config.Tests.ps1` | CI | Config files are consistent; AGDLP and tier rules hold; bad config is rejected |
+| `tests/unit/ADLab.Tests.ps1` | CI | Module logic with every AD cmdlet mocked: OU creation, nesting, joiner/mover/leaver, GPO drift fix, idempotence |
+| `tests/integration/Directory.Integration.Tests.ps1` | DC01 | No drift; domain health (functional level, Recycle Bin, SRV records, dcdiag); security baseline (Domain Admins membership, helpdesk not privileged, Tier 0 protections, PSO resolution) |
+
+Check for drift by hand on DC01:
+
+```powershell
+Import-Module C:\ADLab\src\ADLab\ADLab.psd1
+Test-ADLabConfiguration -Config (Import-ADLabConfig C:\ADLab\config) | Format-Table
+```
+
 ## Repository layout
 
 ```
@@ -79,8 +128,15 @@ scripts/Deploy-ADLab.ps1             end-to-end deployment (runs on your worksta
 scripts/Stop-ADLab.ps1               deallocate or start the lab
 scripts/vm/Install-ADLabForest.ps1   runs on DC01: data disk + forest promotion
 scripts/vm/Set-ADLabPostConfig.ps1   runs on DC01: DNS forwarder, Recycle Bin, health check
-tests/Phase1.Tests.ps1               Pester tests (no Azure access needed)
-.github/workflows/ci.yml             Bicep build, PSScriptAnalyzer, Pester
+scripts/Invoke-ADLabDirectory.ps1    applies config/ to DC01 (runs on your workstation)
+scripts/vm/Start-ADLabConfiguration.ps1  template that runs the module on DC01
+src/ADLab/                           PowerShell module, one function per file (Public/, Private/)
+config/                              OUs, groups, users, admins, domain settings, GPOs
+tests/Phase1.Tests.ps1               static tests for infra and scripts
+tests/unit/                          Pester unit tests (mocked, run in CI)
+tests/integration/                   Pester integration tests (run on DC01)
+tests/stubs/ADStubs.ps1              stand-ins for AD cmdlets so CI can mock them
+.github/workflows/ci.yml             Bicep build, PSScriptAnalyzer, Pester with coverage
 ```
 
 ## Roadmap
