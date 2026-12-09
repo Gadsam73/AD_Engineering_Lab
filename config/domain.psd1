@@ -39,4 +39,20 @@
     Delegations        = @(
         @{ Group = 'GG-T2-Helpdesk'; Path = 'Corp/Users'; Right = 'ResetPasswordAndUnlock' }
     )
+
+    # Phase 6 hardening. Ordinary users may not join computers to the domain (default is 10).
+    MachineAccountQuota = 0
+
+    # krbtgt: rotate at least this often (Reset-ADLabKrbtgtPassword, run twice per rotation).
+    KrbtgtMaxPasswordAgeDays = 180
+
+    # Windows LAPS. Needs a Windows Server 2019+ domain controller for the schema update, so it
+    # is skipped on the Windows Server 2016 forest and applied after the Phase 5 upgrade.
+    Laps = @{
+        Enabled  = $true
+        Scopes   = @(
+            @{ Path = 'Corp/Workstations'; Readers = @('GG-T2-Helpdesk') }
+            @{ Path = 'Admin/Tier1/Servers'; Readers = @('GG-T1-ServerAdmins') }
+        )
+    }
 }

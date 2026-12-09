@@ -20,6 +20,8 @@
       5. Promote DC01 to a new forest (Run Command), then restart it.
       6. Redeploy with useDcDns=true so the VNet hands out DC01 as DNS.
       7. Post-configuration: DNS forwarder, AD Recycle Bin, health summary.
+    After the Phase 5 upgrade (DC02 exists) it only redeploys the current topology, so it never
+    recreates DC01 or points DNS back at Azure.
 
 .EXAMPLE
     ./scripts/Deploy-ADLab.ps1 -WhatIf
@@ -158,7 +160,8 @@ function Invoke-LabDeployment {
         [bool] $UseDcDns,
         [string] $VaultId,
         [string] $VaultName,
-        [string] $OsSku
+        [string] $OsSku,
+        [hashtable] $Topology = @{}
     )
     $parameters = @{
         '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
@@ -172,6 +175,7 @@ function Invoke-LabDeployment {
             adminPassword = @{ reference = @{ keyVault = @{ id = $VaultId }; secretName = $AdminSecretName } }
         }
     }
+    foreach ($key in $Topology.Keys) { $parameters.parameters[$key] = @{ value = $Topology[$key] } }
     $paramFile = Join-Path -Path ([System.IO.Path]::GetTempPath()) -ChildPath "adlab-main.parameters.$PID.json"
     try {
         $parameters | ConvertTo-Json -Depth 10 | Set-Content -Path $paramFile -Encoding utf8
@@ -230,6 +234,23 @@ if ($vaultName -and $PSCmdlet.ShouldProcess($vaultName, 'Create missing admin an
     }
     Set-LabSecretIfMissing -VaultName $vaultName -SecretName $AdminSecretName -ValueFactory $adminFactory
     Set-LabSecretIfMissing -VaultName $vaultName -SecretName $SafeModeSecretName -ValueFactory { New-LabPassword }
+}
+
+# After the Phase 5 upgrade (DC02 exists) the forest is already running: redeploy the current
+# topology with the DCs as DNS servers and stop. Never recreate a retired DC01.
+$existingVms = @(az vm list --resource-group $ResourceGroup --query '[].name' --output tsv)
+if ($existingVms -contains 'DC02') {
+    $hasDc01 = $existingVms -contains 'DC01'
+    $topology = @{
+        deployDc01 = $hasDc01
+        deployDc02 = $true
+        dnsServers = @(if ($hasDc01) { '10.0.1.4' }) + @('10.0.1.5')
+    }
+    if ($vaultName -and $PSCmdlet.ShouldProcess($ResourceGroup, "Redeploy upgraded lab ($($existingVms -join ', '))")) {
+        Write-Host 'Lab already upgraded (DC02 exists): redeploying the current topology only.'
+        Invoke-LabDeployment -UseDcDns $true -VaultId $vaultId -VaultName $vaultName -OsSku $Dc01OsSku -Topology $topology
+    }
+    return
 }
 
 # 4. Infrastructure with Azure DNS.

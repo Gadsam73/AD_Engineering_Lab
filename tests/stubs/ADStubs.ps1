@@ -4,7 +4,7 @@
 # Unit tests always mock these; a stub that is called for real throws.
 
 $stubs = @{
-    'Get-ADOrganizationalUnit'                = 'param($Filter, $Identity)'
+    'Get-ADOrganizationalUnit'                = 'param($Filter, $Identity, $SearchBase)'
     'New-ADOrganizationalUnit'                = 'param($Name, $Path, $Description, $ProtectedFromAccidentalDeletion)'
     'Get-ADGroup'                             = 'param($Filter, $Identity, $Properties)'
     'New-ADGroup'                             = 'param($Name, $SamAccountName, $GroupScope, $GroupCategory, $Path, $Description)'
@@ -30,6 +30,26 @@ $stubs = @{
     'New-GPLink'                              = 'param($Name, $Target, $LinkEnabled)'
     'Backup-GPO'                              = 'param($Guid, $Path)'
     'Get-GPOReport'                           = 'param($Guid, $ReportType, $Path)'
+
+    # Phases 5 and 6: hardening, recovery and the DC upgrade.
+    'Get-ADObject'                              = 'param($Identity, $Filter, $SearchBase, $Properties, [switch] $IncludeDeletedObjects)'
+    'Set-ADObject'                              = 'param([Parameter(ValueFromPipeline)] $Identity, $Replace, $ProtectedFromAccidentalDeletion)'
+    'Remove-ADObject'                           = 'param($Identity, [switch] $Recursive, [switch] $Confirm)'
+    'Restore-ADObject'                          = 'param($Identity)'
+    'Get-ADRootDSE'                             = 'param()'
+    'Get-ADForest'                              = 'param()'
+    'Get-ADDomainController'                    = 'param($Identity, $Filter, $Server)'
+    'Get-ADReplicationFailure'                  = 'param($Target, $Scope)'
+    'Set-ADAccountPassword'                     = 'param($Identity, [switch] $Reset, $NewPassword, $Credential)'
+    'Sync-ADObject'                             = 'param($Object, $Source, $Destination, $Credential)'
+    'Move-ADDirectoryServerOperationMasterRole' = 'param($Identity, $OperationMasterRole, [switch] $Confirm, $Credential)'
+    'Set-ADDomainMode'                          = 'param($Identity, $DomainMode, [switch] $Confirm, $Credential)'
+    'Set-ADForestMode'                          = 'param($Identity, $ForestMode, [switch] $Confirm, $Credential)'
+    'Install-ADDSDomainController'              = 'param($DomainName, $Credential, $SafeModeAdministratorPassword, $SiteName, $InstallDns, $CreateDnsDelegation, $DatabasePath, $LogPath, $SysvolPath, $NoGlobalCatalog, $NoRebootOnCompletion, $Force)'
+    'Uninstall-ADDSDomainController'            = 'param($Credential, $LocalAdministratorPassword, [switch] $NoRebootOnCompletion, [switch] $Force)'
+    'Get-WindowsFeature'                        = 'param($Name)'
+    'Install-WindowsFeature'                    = 'param($Name, [switch] $IncludeManagementTools)'
+    'Get-CimInstance'                           = 'param($ClassName, $Namespace, $Filter)'
 }
 
 foreach ($name in $stubs.Keys) {

@@ -11,3 +11,5 @@ reports/
 test-results.xml
 *.log
 coverage.xml
+# Build output
+out/

@@ -1,6 +1,7 @@
 #Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 <#
-    Static tests for Phase 1. They need no Azure access, so they run on any CI runner.
+    Static tests for the infrastructure (Phases 1 and 5) and the scripts. They need no Azure
+    access, so they run on any CI runner.
     Requires the Bicep CLI (bicep) or the Azure CLI (az bicep).
 #>
 
@@ -19,14 +20,20 @@ BeforeAll {
         }
         $exitCode = $LASTEXITCODE
         $template = Get-Content -Path $armFile -Raw | ConvertFrom-Json
+        [pscustomobject]@{ ExitCode = $exitCode; Template = $template; Resources = @(Get-LabTemplateResource -Template $template) }
+    }
+
+    function Get-LabTemplateResource {
+        # Every resource in a template, including those inside module (nested) deployments.
         # Bicep emits an array of resources, or an object keyed by symbolic name (languageVersion 2.0).
-        $resourceList = if ($template.resources -is [array]) {
-            @($template.resources)
+        param($Template)
+        $list = if ($Template.resources -is [array]) { @($Template.resources) } else { @($Template.resources.PSObject.Properties.Value) }
+        foreach ($resource in $list) {
+            $resource
+            if ($resource.type -eq 'Microsoft.Resources/deployments' -and $resource.properties.template) {
+                Get-LabTemplateResource -Template $resource.properties.template
+            }
         }
-        else {
-            @($template.resources.PSObject.Properties.Value)
-        }
-        [pscustomobject]@{ ExitCode = $exitCode; Template = $template; Resources = $resourceList }
     }
 
     $main = ConvertFrom-LabBicep -Path (Join-Path -Path $repoRoot -ChildPath 'infra/main.bicep')
@@ -59,12 +66,12 @@ Describe 'infra/main.bicep' {
     }
 
     It 'puts NTDS on a data disk with host caching None' {
-        $vm = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.Compute/virtualMachines' }
-        $vm.properties.storageProfile.dataDisks[0].caching | Should -Be 'None'
+        $module = Get-Content -Path (Join-Path -Path $repoRoot -ChildPath 'infra/modules/domainController.bicep') -Raw
+        $module | Should -Match "(?s)lun: 0\s+name: 'disk-\$\{name\}-ntds'.*?caching: 'None'"
     }
 
-    It 'gives DC01 a static private IP' {
-        $nic = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.Network/networkInterfaces' }
+    It 'gives each DC a static private IP' {
+        $nic = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.Network/networkInterfaces' } | Select-Object -First 1
         $nic.properties.ipConfigurations[0].properties.privateIPAllocationMethod | Should -Be 'Static'
     }
 
@@ -72,14 +79,54 @@ Describe 'infra/main.bicep' {
         $resources.type | Should -Contain 'Microsoft.DevTestLab/schedules'
     }
 
-    It 'gives DC01 a system-assigned managed identity' {
-        $vm = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.Compute/virtualMachines' }
+    It 'gives each DC a system-assigned managed identity' {
+        $vm = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.Compute/virtualMachines' } | Select-Object -First 1
         $vm.identity.type | Should -Be 'SystemAssigned'
     }
 
-    It 'grants DC01 read-only (get) access to secrets' {
-        $policy = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.KeyVault/vaults/accessPolicies' }
-        ($policy.properties.accessPolicies[0].permissions.secrets -join ',') | Should -Be 'get'
+    It 'grants the DCs read-only (get) access to secrets' {
+        $main = Get-Content -Path (Join-Path -Path $repoRoot -ChildPath 'infra/main.bicep') -Raw
+        $main | Should -Match "secrets: \[\s*'get'\s*\]"
+        $main | Should -Not -Match "'(list|set|delete|purge)'"
+    }
+
+    It 'puts system state backups on their own disk (LUN 1)' {
+        $module = Get-Content -Path (Join-Path -Path $repoRoot -ChildPath 'infra/modules/domainController.bicep') -Raw
+        $module | Should -Match 'lun: 1'
+        $module | Should -Match "name: 'disk-\$\{name\}-backup'"
+    }
+
+    It 'keeps the Phase 1 resource names for DC01' {
+        $module = Get-Content -Path (Join-Path -Path $repoRoot -ChildPath 'infra/modules/domainController.bicep') -Raw
+        foreach ($pattern in "'nic-\$\{name\}'", "'disk-\$\{name\}-os'", "'disk-\$\{name\}-ntds'", "'shutdown-computevm-\$\{name\}'") {
+            $module | Should -Match $pattern
+        }
+    }
+}
+
+Describe 'infra/main.bicep Phase 5 upgrade' {
+    It 'adds DC02 only when asked' {
+        $arm.parameters.deployDc02.defaultValue | Should -BeFalse
+        $arm.parameters.deployDc01.defaultValue | Should -BeTrue
+    }
+
+    It 'defaults DC02 to Windows Server 2025' {
+        $arm.parameters.dc02OsSku.defaultValue | Should -Be '2025-datacenter-g2'
+    }
+
+    It 'gives DC02 its own static IP' {
+        $arm.parameters.dc02PrivateIp.defaultValue | Should -Not -Be $arm.parameters.dc01PrivateIp.defaultValue
+    }
+
+    It 'deploys each DC through the same module' {
+        $modules = @($resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.Resources/deployments' })
+        $modules.Count | Should -Be 2
+    }
+
+    It 'removes disks and NIC with the VM when a DC is retired' {
+        $vm = $resources | Where-Object -FilterScript { $_.type -eq 'Microsoft.Compute/virtualMachines' } | Select-Object -First 1
+        $vm.properties.storageProfile.osDisk.deleteOption | Should -Be 'Delete'
+        $vm.properties.networkProfile.networkInterfaces[0].properties.deleteOption | Should -Be 'Delete'
     }
 
     It 'takes the admin password as a secure parameter' {

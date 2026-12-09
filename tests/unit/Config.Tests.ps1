@@ -52,6 +52,41 @@ Describe 'config/' {
     It 'links every GPO somewhere' {
         foreach ($gpo in $config.Gpos) { $gpo.Links.Count | Should -BeGreaterThan 0 }
     }
+
+    It 'denies Tier 0 logons on Tier 1 servers and workstations' {
+        $gpo = $config.Gpos | Where-Object -FilterScript { $_.Name -eq 'ADLab - Tier 0 Logon Restrictions' }
+        $gpo.Links | Should -Contain 'Admin/Tier1/Servers'
+        $gpo.Links | Should -Contain 'Corp/Workstations'
+        foreach ($right in 'SeDenyNetworkLogonRight', 'SeDenyInteractiveLogonRight', 'SeDenyRemoteInteractiveLogonRight') {
+            $gpo.UserRights[$right] | Should -Contain 'Domain Admins'
+            $gpo.UserRights[$right] | Should -Contain 'GG-T0-Admins'
+        }
+    }
+
+    It 'keeps network logon to domain controllers open (LDAP, Group Policy)' {
+        foreach ($gpo in ($config.Gpos | Where-Object -FilterScript { $_.Links -contains 'Domain Controllers' -and $_.UserRights })) {
+            $gpo.UserRights.Keys | Should -Not -Contain 'SeDenyNetworkLogonRight'
+        }
+    }
+
+    It 'audits the events DCSync and Kerberos attacks leave behind' {
+        $audit = ($config.Gpos | Where-Object -FilterScript { $_.AuditPolicy }).AuditPolicy
+        $audit['Directory Service Access'] | Should -Be 'SuccessAndFailure'
+        $audit['Kerberos Service Ticket Operations'] | Should -Be 'SuccessAndFailure'
+    }
+
+    It 'stops ordinary users joining computers' {
+        $config.MachineAccountQuota | Should -Be 0
+    }
+
+    It 'rotates krbtgt at least twice a year' {
+        $config.KrbtgtMaxPasswordAgeDays | Should -BeLessOrEqual 180
+    }
+
+    It 'lets only the tier that owns the machines read LAPS passwords' {
+        ($config.Laps.Scopes | Where-Object -FilterScript { $_.Path -eq 'Corp/Workstations' }).Readers | Should -Be @('GG-T2-Helpdesk')
+        ($config.Laps.Scopes | Where-Object -FilterScript { $_.Path -eq 'Admin/Tier1/Servers' }).Readers | Should -Be @('GG-T1-ServerAdmins')
+    }
 }
 
 Describe 'Import-ADLabConfig validation' {
@@ -69,6 +104,36 @@ Describe 'Import-ADLabConfig validation' {
     It 'rejects a department without a role group' {
         Add-Content -Path (Join-Path -Path $badPath -ChildPath 'users.csv') -Value 'zz-test,Zed,Test,Legal,Lawyer,Active'
         { Import-ADLabConfig -Path $badPath } | Should -Throw -ExpectedMessage "*Department 'Legal' has no role group*"
+    }
+
+    It 'rejects a name that is not a user right' {
+        $file = Join-Path -Path $badPath -ChildPath 'gpos.psd1'
+        (Get-Content -Path $file -Raw).Replace('SeDenyBatchLogonRight ', 'SeDenyEverything ') | Set-Content -Path $file
+        { Import-ADLabConfig -Path $badPath } | Should -Throw -ExpectedMessage "*unknown user right 'SeDenyEverything'*"
+    }
+
+    It 'rejects a user right granted to an unknown group' {
+        $file = Join-Path -Path $badPath -ChildPath 'gpos.psd1'
+        (Get-Content -Path $file -Raw).Replace("SeDenyNetworkLogonRight           = @('GG-T1-ServerAdmins')", "SeDenyNetworkLogonRight           = @('GG-Nobody')") | Set-Content -Path $file
+        { Import-ADLabConfig -Path $badPath } | Should -Throw -ExpectedMessage "*to unknown group 'GG-Nobody'*"
+    }
+
+    It 'rejects an unknown audit subcategory' {
+        $file = Join-Path -Path $badPath -ChildPath 'gpos.psd1'
+        (Get-Content -Path $file -Raw).Replace("'Special Logon'", "'Made Up Logon'") | Set-Content -Path $file
+        { Import-ADLabConfig -Path $badPath } | Should -Throw -ExpectedMessage "*unknown audit subcategory 'Made Up Logon'*"
+    }
+
+    It 'rejects an unknown LAPS reader group' {
+        $file = Join-Path -Path $badPath -ChildPath 'domain.psd1'
+        (Get-Content -Path $file -Raw).Replace("Readers = @('GG-T2-Helpdesk')", "Readers = @('GG-Nobody')") | Set-Content -Path $file
+        { Import-ADLabConfig -Path $badPath } | Should -Throw -ExpectedMessage "*unknown reader group 'GG-Nobody'*"
+    }
+
+    It 'rejects a MachineAccountQuota above the default of 10' {
+        $file = Join-Path -Path $badPath -ChildPath 'domain.psd1'
+        (Get-Content -Path $file -Raw).Replace('MachineAccountQuota = 0', 'MachineAccountQuota = 50') | Set-Content -Path $file
+        { Import-ADLabConfig -Path $badPath } | Should -Throw -ExpectedMessage '*MachineAccountQuota must be between 0 and 10*'
     }
 
     It 'rejects duplicate account names' {

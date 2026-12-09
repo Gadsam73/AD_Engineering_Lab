@@ -1,6 +1,8 @@
-// AD Engineering Lab - Phase 1
-// Network (VNet, subnet, NSG), Azure Bastion Developer and the first domain controller (DC01),
-// with a data disk for NTDS/SYSVOL and a nightly auto-shutdown.
+// AD Engineering Lab - Phases 1 and 5
+// Network (VNet, subnet, NSG), Azure Bastion Developer and the domain controllers.
+// DC01 starts on Windows Server 2016 (Phase 1). Phase 5 adds DC02 on Windows Server 2025, moves
+// the FSMO roles to it and retires DC01 (deployDc01 = false). Each DC comes from
+// modules/domainController.bicep: data disk for NTDS/SYSVOL, backup disk, nightly auto-shutdown.
 // Secrets live in the Key Vault from keyvault.bicep: the admin password arrives as a Key Vault
 // reference, and DC01 reads the DSRM password itself with its managed identity.
 // Needs only the Contributor role on the resource group: no role assignments or policies.
@@ -23,7 +25,7 @@ param prefix string = 'adlab'
 ])
 param dc01OsSku string = '2016-datacenter-gensecond'
 
-@description('VM size for DC01.')
+@description('VM size for the domain controllers.')
 param vmSize string = 'Standard_B2s'
 
 @description('Local administrator name. Becomes the first Domain Admin after promotion.')
@@ -48,6 +50,30 @@ param dc01PrivateIp string = '10.0.1.4'
 @description('Set to true only after DC01 is promoted: the VNet then hands out DC01 as its DNS server.')
 param useDcDns bool = false
 
+@description('Deploy DC01. Set to false after Phase 5 retires it (resources are removed by the upgrade script).')
+param deployDc01 bool = true
+
+@description('Deploy DC02, the Windows Server 2025 domain controller added in Phase 5.')
+param deployDc02 bool = false
+
+@description('Windows Server image SKU for DC02.')
+@allowed([
+  '2019-datacenter-gensecond'
+  '2022-datacenter-g2'
+  '2025-datacenter-g2'
+])
+param dc02OsSku string = '2025-datacenter-g2'
+
+@description('Static private IP of DC02.')
+param dc02PrivateIp string = '10.0.1.5'
+
+@description('DNS servers for the VNet. Overrides useDcDns when not empty (Phase 5 sets DC01 and DC02, then DC02 only).')
+param dnsServers array = []
+
+@description('Size of each DC\'s system state backup disk (LUN 1). 0 leaves it out.')
+@minValue(0)
+param backupDiskSizeGB int = 32
+
 @description('Daily auto-shutdown time, HHmm.')
 param shutdownTime string = '2300'
 
@@ -59,7 +85,7 @@ param tags object = {
   environment: 'lab'
 }
 
-var dc01Name = 'DC01'
+var vnetDnsServers = !empty(dnsServers) ? dnsServers : (useDcDns ? [ dc01PrivateIp ] : [])
 
 // No inbound rule from the Internet: the default NSG rules deny it.
 // Admin access is through Azure Bastion Developer only. No public IPs anywhere.
@@ -82,16 +108,16 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
         vnetAddressPrefix
       ]
     }
-    // Before promotion DC01 needs Azure DNS to install roles; afterwards every VM must use DC01.
+    // Before promotion DC01 needs Azure DNS to install roles; afterwards every VM must use the DCs.
     dhcpOptions: {
-      dnsServers: useDcDns ? [ dc01PrivateIp ] : []
+      dnsServers: vnetDnsServers
     }
     subnets: [
       {
         name: 'snet-tier0'
         properties: {
           addressPrefix: tier0SubnetPrefix
-          // Explicit: DC01 needs outbound access for Windows Update, activation and Key Vault.
+          // Explicit: the DCs need outbound access for Windows Update, activation and Key Vault.
           defaultOutboundAccess: true
           networkSecurityGroup: {
             id: nsgTier0.id
@@ -118,115 +144,39 @@ resource bastion 'Microsoft.Network/bastionHosts@2024-05-01' = {
   }
 }
 
-resource dc01Nic 'Microsoft.Network/networkInterfaces@2024-05-01' = {
-  name: 'nic-${dc01Name}'
-  location: location
-  tags: tags
-  properties: {
-    ipConfigurations: [
-      {
-        name: 'ipconfig1'
-        properties: {
-          subnet: {
-            id: vnet.properties.subnets[0].id
-          }
-          // Static in Azure, DHCP inside Windows: never set a static IP in the guest OS on Azure.
-          privateIPAllocationMethod: 'Static'
-          privateIPAddress: dc01PrivateIp
-        }
-      }
-    ]
+module dc01 'modules/domainController.bicep' = if (deployDc01) {
+  name: 'dc-DC01'
+  params: {
+    name: 'DC01'
+    location: location
+    subnetId: vnet.properties.subnets[0].id
+    privateIp: dc01PrivateIp
+    osSku: dc01OsSku
+    vmSize: vmSize
+    adminUsername: adminUsername
+    adminPassword: adminPassword
+    backupDiskSizeGB: backupDiskSizeGB
+    shutdownTime: shutdownTime
+    shutdownTimeZone: shutdownTimeZone
+    tags: tags
   }
 }
 
-resource dc01 'Microsoft.Compute/virtualMachines@2024-07-01' = {
-  name: dc01Name
-  location: location
-  tags: union(tags, { role: 'domain-controller', tier: '0' })
-  // Managed identity: DC01 reads the DSRM password from Key Vault without any secret in a script.
-  identity: {
-    type: 'SystemAssigned'
-  }
-  properties: {
-    hardwareProfile: {
-      vmSize: vmSize
-    }
-    securityProfile: {
-      securityType: 'TrustedLaunch'
-      uefiSettings: {
-        secureBootEnabled: true
-        vTpmEnabled: true
-      }
-    }
-    osProfile: {
-      computerName: dc01Name
-      adminUsername: adminUsername
-      adminPassword: adminPassword
-      windowsConfiguration: {
-        enableAutomaticUpdates: true
-        provisionVMAgent: true
-        timeZone: shutdownTimeZone
-      }
-    }
-    storageProfile: {
-      imageReference: {
-        publisher: 'MicrosoftWindowsServer'
-        offer: 'WindowsServer'
-        sku: dc01OsSku
-        version: 'latest'
-      }
-      osDisk: {
-        name: 'disk-${dc01Name}-os'
-        createOption: 'FromImage'
-        managedDisk: {
-          storageAccountType: 'StandardSSD_LRS'
-        }
-      }
-      dataDisks: [
-        {
-          lun: 0
-          name: 'disk-${dc01Name}-ntds'
-          createOption: 'Empty'
-          diskSizeGB: 32
-          // Microsoft guidance: host caching None for the disk holding NTDS.dit and SYSVOL.
-          caching: 'None'
-          managedDisk: {
-            storageAccountType: 'StandardSSD_LRS'
-          }
-        }
-      ]
-    }
-    networkProfile: {
-      networkInterfaces: [
-        {
-          id: dc01Nic.id
-        }
-      ]
-    }
-    diagnosticsProfile: {
-      bootDiagnostics: {
-        enabled: true
-      }
-    }
-  }
-}
-
-// The name format is required by Azure for VM auto-shutdown.
-resource dc01Shutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = {
-  name: 'shutdown-computevm-${dc01Name}'
-  location: location
-  tags: tags
-  properties: {
-    status: 'Enabled'
-    taskType: 'ComputeVmShutdownTask'
-    dailyRecurrence: {
-      time: shutdownTime
-    }
-    timeZoneId: shutdownTimeZone
-    targetResourceId: dc01.id
-    notificationSettings: {
-      status: 'Disabled'
-    }
+module dc02 'modules/domainController.bicep' = if (deployDc02) {
+  name: 'dc-DC02'
+  params: {
+    name: 'DC02'
+    location: location
+    subnetId: vnet.properties.subnets[0].id
+    privateIp: dc02PrivateIp
+    osSku: dc02OsSku
+    vmSize: vmSize
+    adminUsername: adminUsername
+    adminPassword: adminPassword
+    backupDiskSizeGB: backupDiskSizeGB
+    shutdownTime: shutdownTime
+    shutdownTimeZone: shutdownTimeZone
+    tags: tags
   }
 }
 
@@ -234,27 +184,37 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
   name: keyVaultName
 }
 
-// 'add' merges this entry into the vault's access policies. Contributor can do this;
-// it is not an Azure role assignment. Read-only: DC01 can get secrets, nothing else.
-resource dc01VaultAccess 'Microsoft.KeyVault/vaults/accessPolicies@2023-07-01' = {
+// Read-only: each DC can get secrets, nothing else.
+var secretsGet = {
+  secrets: [
+    'get'
+  ]
+}
+var dc01Policy = deployDc01 ? [
+  {
+    tenantId: subscription().tenantId
+    objectId: dc01!.outputs.principalId
+    permissions: secretsGet
+  }
+] : []
+var dc02Policy = deployDc02 ? [
+  {
+    tenantId: subscription().tenantId
+    objectId: dc02!.outputs.principalId
+    permissions: secretsGet
+  }
+] : []
+
+// 'add' merges these entries into the vault's access policies. Contributor can do this;
+// it is not an Azure role assignment.
+resource dcVaultAccess 'Microsoft.KeyVault/vaults/accessPolicies@2023-07-01' = if (deployDc01 || deployDc02) {
   parent: vault
   name: 'add'
   properties: {
-    accessPolicies: [
-      {
-        tenantId: subscription().tenantId
-        objectId: dc01.identity.principalId
-        permissions: {
-          secrets: [
-            'get'
-          ]
-        }
-      }
-    ]
+    accessPolicies: concat(dc01Policy, dc02Policy)
   }
 }
 
-output dc01Name string = dc01.name
-output dc01PrivateIp string = dc01PrivateIp
-output vnetDnsServers array = vnet.properties.dhcpOptions.dnsServers
+output domainControllers array = concat(deployDc01 ? [ 'DC01' ] : [], deployDc02 ? [ 'DC02' ] : [])
+output vnetDnsServers array = vnetDnsServers
 output bastionName string = bastion.name

@@ -21,36 +21,13 @@ jobs:
           Install-Module -Name PSScriptAnalyzer -MinimumVersion 1.22.0 -Scope CurrentUser
           Install-Module -Name Pester -MinimumVersion 5.5.0 -Scope CurrentUser -SkipPublisherCheck
 
-      - name: Bicep lint
-        run: |
-          az bicep build --file infra/main.bicep --stdout > /dev/null
-          az bicep build --file infra/keyvault.bicep --stdout > /dev/null
-
-      - name: PSScriptAnalyzer
+      - name: Lint and test (same script as a local run)
         shell: pwsh
-        run: |
-          $findings = @('./scripts', './src') | ForEach-Object {
-            Invoke-ScriptAnalyzer -Path $_ -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
-          }
-          $findings | Format-Table -AutoSize
-          if ($findings) { throw "$(@($findings).Count) PSScriptAnalyzer finding(s)." }
+        run: ./build.ps1 -Task Lint, Test
 
-      - name: Pester (unit and static tests)
+      - name: Check the release package builds
         shell: pwsh
-        run: |
-          $config = New-PesterConfiguration
-          $config.Run.Path = './tests'
-          $config.Run.Exit = $true
-          # Integration tests need a domain controller; they run on DC01 via Invoke-ADLabDirectory.ps1 -RunTests.
-          $config.Filter.ExcludeTag = 'Integration'
-          $config.TestResult.Enabled = $true
-          $config.TestResult.OutputFormat = 'JUnitXml'
-          $config.TestResult.OutputPath = 'test-results.xml'
-          $config.CodeCoverage.Enabled = $true
-          $config.CodeCoverage.Path = './src/ADLab'
-          $config.CodeCoverage.OutputPath = 'coverage.xml'
-          $config.Output.Verbosity = 'Detailed'
-          Invoke-Pester -Configuration $config
+        run: ./build.ps1 -Task Package
 
       - name: Upload test results
         if: always()

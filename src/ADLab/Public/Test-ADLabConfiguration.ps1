@@ -104,5 +104,28 @@ function Test-ADLabConfiguration {
             if ($links.Count -eq 0) { New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "not linked to $link" }
             elseif (-not $links[0].Enabled) { New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "link to $link is disabled" }
         }
+        if ($gpo.UserRights -or $gpo.AuditPolicy) {
+            $live = Get-GPO -Name $gpo.Name
+            $root = Get-ADLabGpoSysvolPath -DnsRoot $domain.DNSRoot -GpoId $live.Id
+            $fileParams = @{ GpoRoot = $root }
+            if ($gpo.UserRights) { $fileParams.UserRights = $gpo.UserRights }
+            if ($gpo.AuditPolicy) { $fileParams.AuditPolicy = $gpo.AuditPolicy }
+            foreach ($file in @(Get-ADLabGpoSecurityFile @fileParams)) {
+                $leaf = Split-Path -Path $file.Path -Leaf
+                if (-not (Test-Path -LiteralPath $file.Path)) {
+                    New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "$leaf is missing"
+                }
+                elseif ([System.IO.File]::ReadAllText($file.Path) -ne $file.Content) {
+                    New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "$leaf differs from config"
+                }
+            }
+        }
+    }
+
+    if ($null -ne $Config.MachineAccountQuota) {
+        $quota = (Get-ADObject -Identity $domainDN -Properties 'ms-DS-MachineAccountQuota').'ms-DS-MachineAccountQuota'
+        if ($quota -ne $Config.MachineAccountQuota) {
+            New-ADLabFinding -Area 'Domain' -Item 'MachineAccountQuota' -Issue "is $quota, expected $($Config.MachineAccountQuota)"
+        }
     }
 }

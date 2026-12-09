@@ -12,7 +12,10 @@ function Set-ADLabGpoBaseline {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)] [AllowEmptyCollection()] [object[]] $Gpo,
-        [Parameter(Mandatory)] [string] $DomainDN
+        [Parameter(Mandatory)] [string] $DomainDN,
+
+        # Needed only for GPOs with UserRights or AuditPolicy (SYSVOL path).
+        [string] $DnsRoot = ''
     )
     foreach ($item in $Gpo) {
         $existing = Get-GPO -Name $item.Name -ErrorAction SilentlyContinue
@@ -36,6 +39,14 @@ function Set-ADLabGpoBaseline {
                 Set-GPRegistryValue -Name $item.Name -Key $setting.Key -ValueName $setting.ValueName -Type $setting.Type -Value $setting.Value | Out-Null
             }
             New-ADLabChange -Area 'GPO' -Action 'SettingApplied' -Target $item.Name -Detail "$($setting.ValueName)=$($setting.Value)"
+        }
+
+        if ($item.UserRights -or $item.AuditPolicy) {
+            if (-not $DnsRoot) { throw "GPO '$($item.Name)' has security settings; pass -DnsRoot." }
+            $securityParams = @{ GpoName = $item.Name; DnsRoot = $DnsRoot; DomainDN = $DomainDN }
+            if ($item.UserRights) { $securityParams.UserRights = $item.UserRights }
+            if ($item.AuditPolicy) { $securityParams.AuditPolicy = $item.AuditPolicy }
+            Set-ADLabGpoSecurityPolicy @securityParams
         }
 
         foreach ($link in $item.Links) {

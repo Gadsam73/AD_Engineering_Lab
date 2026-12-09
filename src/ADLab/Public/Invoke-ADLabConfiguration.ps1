@@ -5,7 +5,8 @@ function Invoke-ADLabConfiguration {
 
     .DESCRIPTION
         Order: OUs -> groups and nesting -> users (joiner/mover/leaver) -> computers container
-        -> password policies -> delegations -> GPO baseline -> drift check.
+        -> password policies -> delegations -> GPO baseline (registry, user rights, audit)
+        -> domain hardening -> Windows LAPS -> drift check.
         Run with -WhatIf to see every change without making it. Returns an object with the
         changes made and any drift left afterwards.
 
@@ -18,7 +19,10 @@ function Invoke-ADLabConfiguration {
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory)]
-        [string] $ConfigPath
+        [string] $ConfigPath,
+
+        # Needed for the Windows LAPS schema update when running as SYSTEM (Run Command).
+        [pscredential] $Credential
     )
     foreach ($module in 'ActiveDirectory', 'GroupPolicy') {
         Import-Module -Name $module -ErrorAction Stop -Verbose:$false
@@ -34,7 +38,9 @@ function Invoke-ADLabConfiguration {
         Set-ADLabComputersContainer -Path $config.ComputersContainer -DomainDN $dn
         Set-ADLabPasswordPolicy -Policy $config.PasswordPolicies
         Set-ADLabDelegation -Delegation $config.Delegations -DomainDN $dn
-        Set-ADLabGpoBaseline -Gpo $config.Gpos -DomainDN $dn
+        Set-ADLabGpoBaseline -Gpo $config.Gpos -DomainDN $dn -DnsRoot $domain.DNSRoot
+        Set-ADLabDomainHardening -DomainDN $dn -MachineAccountQuota $config.MachineAccountQuota
+        if ($config.Laps.Enabled) { Enable-ADLabWindowsLaps -Scope $config.Laps.Scopes -DomainDN $dn -Credential $Credential }
     )
 
     # Under -WhatIf nothing changed, so drift would only repeat the plan.
