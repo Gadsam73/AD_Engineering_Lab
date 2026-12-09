@@ -12,6 +12,8 @@ function Invoke-ADLabConfiguration {
     .EXAMPLE
         Invoke-ADLabConfiguration -ConfigPath C:\ADLab\config -WhatIf
     #>
+    # -WhatIf and -Confirm flow down to the functions called below, which each call ShouldProcess.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSShouldProcess', '', Justification = 'ShouldProcess is called by every function this orchestrates.')]
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([pscustomobject])]
     param(

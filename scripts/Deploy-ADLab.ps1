@@ -68,6 +68,8 @@ function Invoke-Az {
 function New-LabPassword {
     # 24 random characters from a cryptographic generator, always meeting Windows complexity
     # rules. Characters that need escaping in shells or URLs are left out.
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Returns a string; changes no state.')]
+    [CmdletBinding()]
     param([ValidateRange(16, 128)] [int] $Length = 24)
     $sets = @('ABCDEFGHJKLMNPQRSTUVWXYZ', 'abcdefghijkmnopqrstuvwxyz', '23456789', '!#%+-=?@^_')
     $all = -join $sets
@@ -89,6 +91,7 @@ function New-LabPassword {
 function Set-LabSecretIfMissing {
     # Creates a Key Vault secret only when it does not exist yet. The value goes through a
     # temporary file, never through the command line, and the file is removed straight away.
+    [CmdletBinding(SupportsShouldProcess)]
     param(
         [string] $VaultName,
         [string] $SecretName,
@@ -100,6 +103,9 @@ function Set-LabSecretIfMissing {
     }
     if ($existing) {
         Write-Host "Secret '$SecretName' already in $VaultName."
+        return
+    }
+    if (-not $PSCmdlet.ShouldProcess("$VaultName/$SecretName", 'Create secret')) {
         return
     }
     $tempFile = [System.IO.Path]::GetTempFileName()
@@ -151,14 +157,15 @@ function Invoke-LabDeployment {
     param(
         [bool] $UseDcDns,
         [string] $VaultId,
-        [string] $VaultName
+        [string] $VaultName,
+        [string] $OsSku
     )
     $parameters = @{
         '$schema'      = 'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#'
         contentVersion = '1.0.0.0'
         parameters     = @{
             location      = @{ value = $Location }
-            dc01OsSku     = @{ value = $Dc01OsSku }
+            dc01OsSku     = @{ value = $OsSku }
             adminUsername = @{ value = $AdminUsername }
             keyVaultName  = @{ value = $VaultName }
             useDcDns      = @{ value = $UseDcDns }
@@ -228,7 +235,7 @@ if ($vaultName -and $PSCmdlet.ShouldProcess($vaultName, 'Create missing admin an
 # 4. Infrastructure with Azure DNS.
 if ($PSCmdlet.ShouldProcess($ResourceGroup, 'Deploy network, Bastion Developer and DC01')) {
     Write-Host 'Deploying infrastructure (about 5 minutes)...'
-    Invoke-LabDeployment -UseDcDns $false -VaultId $vaultId -VaultName $vaultName
+    Invoke-LabDeployment -UseDcDns $false -VaultId $vaultId -VaultName $vaultName -OsSku $Dc01OsSku
 }
 
 # 5. Promotion. DC01 reads the DSRM password from Key Vault itself.
@@ -250,7 +257,7 @@ if ($PSCmdlet.ShouldProcess('DC01', "Promote to new forest $DomainName")) {
 # 6. Point the VNet DNS at DC01.
 if ($PSCmdlet.ShouldProcess('vnet-adlab', 'Set DNS server to DC01')) {
     Write-Host 'Switching VNet DNS to DC01...'
-    Invoke-LabDeployment -UseDcDns $true -VaultId $vaultId -VaultName $vaultName
+    Invoke-LabDeployment -UseDcDns $true -VaultId $vaultId -VaultName $vaultName -OsSku $Dc01OsSku
 }
 
 # 7. Post-configuration and health summary.
