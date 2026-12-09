@@ -41,11 +41,11 @@ function Set-ADLabGpoBaseline {
             New-ADLabChange -Area 'GPO' -Action 'SettingApplied' -Target $item.Name -Detail "$($setting.ValueName)=$($setting.Value)"
         }
 
-        if ($item.UserRights -or $item.AuditPolicy) {
+        if ($item['UserRights'] -or $item['AuditPolicy']) {
             if (-not $DnsRoot) { throw "GPO '$($item.Name)' has security settings; pass -DnsRoot." }
             $securityParams = @{ GpoName = $item.Name; DnsRoot = $DnsRoot; DomainDN = $DomainDN }
-            if ($item.UserRights) { $securityParams.UserRights = $item.UserRights }
-            if ($item.AuditPolicy) { $securityParams.AuditPolicy = $item.AuditPolicy }
+            if ($item['UserRights']) { $securityParams.UserRights = $item['UserRights'] }
+            if ($item['AuditPolicy']) { $securityParams.AuditPolicy = $item['AuditPolicy'] }
             Set-ADLabGpoSecurityPolicy @securityParams
         }
 

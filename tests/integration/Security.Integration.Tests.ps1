@@ -166,7 +166,7 @@ Describe 'Effective policy on this domain controller' -Tag 'Integration' -Skip:(
     }
 
     It 'enforces the user rights from GPOs linked to Domain Controllers' {
-        $missing = foreach ($gpo in ($dcGpos | Where-Object -FilterScript { $_.UserRights })) {
+        $missing = foreach ($gpo in ($dcGpos | Where-Object -FilterScript { $_['UserRights'] })) {
             foreach ($right in $gpo.UserRights.Keys) {
                 foreach ($group in $gpo.UserRights[$right]) {
                     $sid = (Get-ADGroup -Identity $group).SID.Value
@@ -181,7 +181,7 @@ Describe 'Effective policy on this domain controller' -Tag 'Integration' -Skip:(
         $names = @{ Success = 'Success'; Failure = 'Failure'; SuccessAndFailure = 'Success and Failure'; None = 'No Auditing' }
         # A private ADLab helper, so call it inside the module.
         $subcategories = & (Get-Module -Name ADLab) { Get-ADLabAuditSubcategory }
-        $wrong = foreach ($gpo in ($dcGpos | Where-Object -FilterScript { $_.AuditPolicy })) {
+        $wrong = foreach ($gpo in ($dcGpos | Where-Object -FilterScript { $_['AuditPolicy'] })) {
             foreach ($name in $gpo.AuditPolicy.Keys) {
                 $row = & auditpol.exe /get "/subcategory:$($subcategories[$name])" /r | ConvertFrom-Csv
                 if ($row.'Inclusion Setting' -ne $names[$gpo.AuditPolicy[$name]]) { "$name is '$($row.'Inclusion Setting')'" }

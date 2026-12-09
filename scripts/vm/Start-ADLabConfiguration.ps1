@@ -135,7 +135,10 @@ if ($runTests -and $mode -ne 'WhatIf') {
     $pesterConfig.TestResult.Enabled = $true
     $pesterConfig.TestResult.OutputFormat = 'JUnitXml'
     $pesterConfig.TestResult.OutputPath = "$root\logs\integration-results.xml"
+    # The tests read optional registry values and AD attributes, so they run without strict mode.
+    Set-StrictMode -Off
     $testRun = Invoke-Pester -Configuration $pesterConfig
+    Set-StrictMode -Version Latest
     $testRun.Failed | ForEach-Object -Process { "TEST_FAILED $($_.ExpandedPath): $($_.ErrorRecord)" } | Add-Content -Path $log
 }
 

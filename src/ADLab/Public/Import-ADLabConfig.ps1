@@ -126,19 +126,19 @@ function Import-ADLabConfig {
         foreach ($setting in $gpo.Settings) {
             if ($setting.Key -notmatch '^HK(LM|CU)\\') { $problems.Add("GPO '$($gpo.Name)' has a key outside HKLM/HKCU: '$($setting.Key)'.") }
         }
-        if ($gpo.UserRights) {
-            foreach ($right in $gpo.UserRights.Keys) {
+        if ($gpo['UserRights']) {
+            foreach ($right in $gpo['UserRights'].Keys) {
                 if ($right -notmatch '^Se[A-Za-z]+(Right|Privilege)$') { $problems.Add("GPO '$($gpo.Name)' has an unknown user right '$right'.") }
-                foreach ($g in $gpo.UserRights[$right]) {
+                foreach ($g in $gpo['UserRights'][$right]) {
                     if ($knownGroups -notcontains $g) { $problems.Add("GPO '$($gpo.Name)' grants $right to unknown group '$g'.") }
                 }
             }
         }
-        if ($gpo.AuditPolicy) {
+        if ($gpo['AuditPolicy']) {
             $subcategories = Get-ADLabAuditSubcategory
-            foreach ($name in $gpo.AuditPolicy.Keys) {
+            foreach ($name in $gpo['AuditPolicy'].Keys) {
                 if (-not $subcategories.ContainsKey($name)) { $problems.Add("GPO '$($gpo.Name)' has unknown audit subcategory '$name'.") }
-                if (@('Success', 'Failure', 'SuccessAndFailure', 'None') -notcontains $gpo.AuditPolicy[$name]) {
+                if (@('Success', 'Failure', 'SuccessAndFailure', 'None') -notcontains $gpo['AuditPolicy'][$name]) {
                     $problems.Add("GPO '$($gpo.Name)' audit '$name' must be Success, Failure, SuccessAndFailure or None.")
                 }
             }
@@ -146,10 +146,10 @@ function Import-ADLabConfig {
     }
 
     # Phase 6 hardening settings (all optional).
-    if ($null -ne $domain.MachineAccountQuota -and ($domain.MachineAccountQuota -lt 0 -or $domain.MachineAccountQuota -gt 10)) {
+    if ($null -ne $domain['MachineAccountQuota'] -and ($domain['MachineAccountQuota'] -lt 0 -or $domain['MachineAccountQuota'] -gt 10)) {
         $problems.Add("MachineAccountQuota must be between 0 and 10.")
     }
-    $laps = if ($domain.Laps) { $domain.Laps } else { @{ Enabled = $false; Scopes = @() } }
+    $laps = if ($domain['Laps']) { $domain['Laps'] } else { @{ Enabled = $false; Scopes = @() } }
     foreach ($scope in $laps.Scopes) {
         if ($ouPaths -notcontains $scope.Path) { $problems.Add("LAPS scope uses unknown OU '$($scope.Path)'.") }
         foreach ($g in $scope.Readers) {
@@ -171,8 +171,8 @@ function Import-ADLabConfig {
         PasswordPolicies         = @($domain.PasswordPolicies)
         Delegations              = @($domain.Delegations)
         Gpos                     = @($gpos.Gpos)
-        MachineAccountQuota      = $domain.MachineAccountQuota
-        KrbtgtMaxPasswordAgeDays = if ($domain.KrbtgtMaxPasswordAgeDays) { [int]$domain.KrbtgtMaxPasswordAgeDays } else { 180 }
+        MachineAccountQuota      = $domain['MachineAccountQuota']
+        KrbtgtMaxPasswordAgeDays = if ($domain['KrbtgtMaxPasswordAgeDays']) { [int]$domain['KrbtgtMaxPasswordAgeDays'] } else { 180 }
         Laps                     = [pscustomobject]@{ Enabled = [bool]$laps.Enabled; Scopes = @($laps.Scopes) }
     }
 }

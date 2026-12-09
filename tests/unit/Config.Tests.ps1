@@ -64,13 +64,13 @@ Describe 'config/' {
     }
 
     It 'keeps network logon to domain controllers open (LDAP, Group Policy)' {
-        foreach ($gpo in ($config.Gpos | Where-Object -FilterScript { $_.Links -contains 'Domain Controllers' -and $_.UserRights })) {
+        foreach ($gpo in ($config.Gpos | Where-Object -FilterScript { $_.Links -contains 'Domain Controllers' -and $_['UserRights'] })) {
             $gpo.UserRights.Keys | Should -Not -Contain 'SeDenyNetworkLogonRight'
         }
     }
 
     It 'audits the events DCSync and Kerberos attacks leave behind' {
-        $audit = ($config.Gpos | Where-Object -FilterScript { $_.AuditPolicy }).AuditPolicy
+        $audit = ($config.Gpos | Where-Object -FilterScript { $_['AuditPolicy'] })['AuditPolicy']
         $audit['Directory Service Access'] | Should -Be 'SuccessAndFailure'
         $audit['Kerberos Service Ticket Operations'] | Should -Be 'SuccessAndFailure'
     }

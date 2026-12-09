@@ -110,12 +110,12 @@ function Test-ADLabConfiguration {
             if ($links.Count -eq 0) { New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "not linked to $link" }
             elseif (-not $links[0].Enabled) { New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "link to $link is disabled" }
         }
-        if ($gpo.UserRights -or $gpo.AuditPolicy) {
+        if ($gpo['UserRights'] -or $gpo['AuditPolicy']) {
             $live = Get-ADLabGpo -Name $gpo.Name
             $root = Get-ADLabGpoSysvolPath -DnsRoot $domain.DNSRoot -GpoId $live.Id
             $fileParams = @{ GpoRoot = $root }
-            if ($gpo.UserRights) { $fileParams.UserRights = $gpo.UserRights }
-            if ($gpo.AuditPolicy) { $fileParams.AuditPolicy = $gpo.AuditPolicy }
+            if ($gpo['UserRights']) { $fileParams.UserRights = $gpo['UserRights'] }
+            if ($gpo['AuditPolicy']) { $fileParams.AuditPolicy = $gpo['AuditPolicy'] }
             try {
                 $expectedFiles = @(Get-ADLabGpoSecurityFile @fileParams)
             }
