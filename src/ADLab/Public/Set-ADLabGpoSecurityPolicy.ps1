@@ -19,7 +19,7 @@ function Set-ADLabGpoSecurityPolicy {
         [Parameter(Mandatory)] [string] $DnsRoot,
         [Parameter(Mandatory)] [string] $DomainDN
     )
-    $gpo = Get-GPO -Name $GpoName -ErrorAction SilentlyContinue
+    $gpo = Get-ADLabGpo -Name $GpoName
     if (-not $gpo) {
         if ($WhatIfPreference) {
             New-ADLabChange -Area 'GPO' -Action 'SecurityPolicyApplied' -Target $GpoName -Detail 'after the GPO is created'
@@ -29,7 +29,17 @@ function Set-ADLabGpoSecurityPolicy {
     }
     $root = Get-ADLabGpoSysvolPath -DnsRoot $DnsRoot -GpoId $gpo.Id
 
-    $files = @(Get-ADLabGpoSecurityFile -GpoRoot $root -UserRights $UserRights -AuditPolicy $AuditPolicy)
+    try {
+        $files = @(Get-ADLabGpoSecurityFile -GpoRoot $root -UserRights $UserRights -AuditPolicy $AuditPolicy)
+    }
+    catch {
+        # Under -WhatIf on a fresh domain the groups are only planned, so their SIDs do not exist yet.
+        if ($WhatIfPreference) {
+            New-ADLabChange -Area 'GPO' -Action 'SecurityPolicyApplied' -Target $GpoName -Detail "after its groups exist ($($_.Exception.Message))"
+            return
+        }
+        throw
+    }
     if ($files.Count -eq 0) { return }
     $neededCse = @($files | ForEach-Object -Process { $_.Cse })
 

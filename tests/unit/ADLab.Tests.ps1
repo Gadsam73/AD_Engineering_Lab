@@ -79,6 +79,27 @@ Describe 'New-ADLabGroup' {
     }
 }
 
+Describe 'New-ADLabGroup -WhatIf on a fresh domain' {
+    It 'plans creation and nesting without looking up groups that do not exist yet' {
+        $groups = @(
+            @{ Name = 'DL-FS-Finance-RW'; Path = 'Corp/Groups/Resource'; Scope = 'DomainLocal'; Description = 'x'; MemberOf = @() }
+            @{ Name = 'GG-Role-Finance'; Path = 'Corp/Groups/Role'; Scope = 'Global'; Description = 'x'; MemberOf = @('DL-FS-Finance-RW') }
+        )
+        Mock -ModuleName ADLab Get-ADGroup { $null }
+        # The real cmdlet throws a terminating error for a missing group, whatever -ErrorAction says.
+        Mock -ModuleName ADLab Get-ADGroupMember { throw "Cannot find an object with identity: '$Identity'" }
+        Mock -ModuleName ADLab New-ADGroup { }
+        Mock -ModuleName ADLab Add-ADGroupMember { }
+
+        $changes = @(New-ADLabGroup -Group $groups -DomainDN $domainDN -WhatIf)
+
+        Should -Invoke -ModuleName ADLab Get-ADGroupMember -Times 0
+        Should -Invoke -ModuleName ADLab New-ADGroup -Times 0
+        @($changes | Where-Object -FilterScript { $_.Action -eq 'Created' }).Count | Should -Be 2
+        @($changes | Where-Object -FilterScript { $_.Action -eq 'Nested' }).Count | Should -Be 1
+    }
+}
+
 Describe 'Sync-ADLabUser (joiner, mover, leaver)' {
     BeforeAll {
         $script:managed = @('GG-Role-Finance', 'GG-Role-Sales', 'Protected Users')

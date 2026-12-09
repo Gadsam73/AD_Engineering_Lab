@@ -130,6 +130,20 @@ Describe 'Set-ADLabGpoSecurityPolicy' {
         @(Set-ADLabGpoSecurityPolicy @policyParams -WhatIf).Count | Should -Be 1
     }
 
+    It 'plans the change under -WhatIf when the groups do not exist yet' {
+        Mock -ModuleName ADLab Get-ADGroup { $null }
+
+        $changes = @(Set-ADLabGpoSecurityPolicy @policyParams -WhatIf)
+
+        $changes.Count | Should -Be 1
+        $changes[0].Detail | Should -BeLike "after its groups exist*GG-T1-ServerAdmins*"
+    }
+
+    It 'fails for a missing group when not under -WhatIf' {
+        Mock -ModuleName ADLab Get-ADGroup { $null }
+        { Set-ADLabGpoSecurityPolicy @policyParams } | Should -Throw "*Group 'GG-T1-ServerAdmins'*does not exist*"
+    }
+
     It 'fails when the GPO does not exist' {
         Mock -ModuleName ADLab Get-GPO { $null }
         { Set-ADLabGpoSecurityPolicy @policyParams } | Should -Throw "*does not exist*"
@@ -145,6 +159,17 @@ Describe 'Set-ADLabGpoBaseline with security settings' {
                 Settings   = @()
                 UserRights = @{ SeDenyInteractiveLogonRight = @('GG-T2-Helpdesk') }
             })
+    }
+
+    It 'plans a new GPO when Get-GPO throws for a missing name' {
+        Mock -ModuleName ADLab Get-GPO { throw 'GPO not found' }
+        Mock -ModuleName ADLab New-GPO { }
+        Mock -ModuleName ADLab Set-ADLabGpoSecurityPolicy { }
+
+        $changes = @(Set-ADLabGpoBaseline -Gpo $securityGpo -DomainDN $domainDN -DnsRoot 'corp.adlab.internal' -WhatIf)
+
+        $changes.Action | Should -Contain 'Created'
+        Should -Invoke -ModuleName ADLab New-GPO -Times 0
     }
 
     It 'needs -DnsRoot to find the SYSVOL folder' {

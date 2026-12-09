@@ -18,7 +18,7 @@ function Set-ADLabGpoBaseline {
         [string] $DnsRoot = ''
     )
     foreach ($item in $Gpo) {
-        $existing = Get-GPO -Name $item.Name -ErrorAction SilentlyContinue
+        $existing = Get-ADLabGpo -Name $item.Name
         $isNew = -not $existing
         if ($isNew) {
             if ($PSCmdlet.ShouldProcess($item.Name, 'Create GPO')) {
@@ -54,7 +54,9 @@ function Set-ADLabGpoBaseline {
             $linked = $false
             if (-not $isNew) {
                 # The OU may not exist yet when previewing a fresh domain with -WhatIf.
-                $inheritance = Get-GPInheritance -Target $targetDN -ErrorAction SilentlyContinue
+                $inheritance = $null
+                try { $inheritance = Get-GPInheritance -Target $targetDN -ErrorAction SilentlyContinue }
+                catch { Write-Verbose "Cannot read links of $($targetDN): $($_.Exception.Message)" }
                 if ($inheritance) {
                     $linked = @($inheritance.GpoLinks | Where-Object -FilterScript { $_.DisplayName -eq $item.Name }).Count -gt 0
                 }

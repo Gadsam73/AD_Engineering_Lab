@@ -11,6 +11,7 @@ function Enable-ADLabWindowsLaps {
         The client side (backup to AD, password age, encryption) comes from the
         'ADLab - Windows LAPS' GPO.
     #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'LAPS is an acronym (Local Administrator Password Solution), not a plural.')]
     [CmdletBinding(SupportsShouldProcess)]
     [OutputType([pscustomobject])]
     param(

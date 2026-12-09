@@ -88,7 +88,7 @@ function Test-ADLabConfiguration {
     }
 
     foreach ($gpo in $Config.Gpos) {
-        if (-not (Get-GPO -Name $gpo.Name -ErrorAction SilentlyContinue)) {
+        if (-not (Get-ADLabGpo -Name $gpo.Name)) {
             New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue 'missing'
             continue
         }
@@ -100,17 +100,30 @@ function Test-ADLabConfiguration {
         }
         foreach ($link in $gpo.Links) {
             $targetDN = ConvertTo-ADLabDistinguishedName -Path $link -DomainDN $domainDN
-            $links = @((Get-GPInheritance -Target $targetDN).GpoLinks | Where-Object -FilterScript { $_.DisplayName -eq $gpo.Name })
+            try {
+                $links = @((Get-GPInheritance -Target $targetDN).GpoLinks | Where-Object -FilterScript { $_.DisplayName -eq $gpo.Name })
+            }
+            catch {
+                New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "links on $link cannot be read: $($_.Exception.Message)"
+                continue
+            }
             if ($links.Count -eq 0) { New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "not linked to $link" }
             elseif (-not $links[0].Enabled) { New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "link to $link is disabled" }
         }
         if ($gpo.UserRights -or $gpo.AuditPolicy) {
-            $live = Get-GPO -Name $gpo.Name
+            $live = Get-ADLabGpo -Name $gpo.Name
             $root = Get-ADLabGpoSysvolPath -DnsRoot $domain.DNSRoot -GpoId $live.Id
             $fileParams = @{ GpoRoot = $root }
             if ($gpo.UserRights) { $fileParams.UserRights = $gpo.UserRights }
             if ($gpo.AuditPolicy) { $fileParams.AuditPolicy = $gpo.AuditPolicy }
-            foreach ($file in @(Get-ADLabGpoSecurityFile @fileParams)) {
+            try {
+                $expectedFiles = @(Get-ADLabGpoSecurityFile @fileParams)
+            }
+            catch {
+                New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "security settings cannot be checked: $($_.Exception.Message)"
+                continue
+            }
+            foreach ($file in $expectedFiles) {
                 $leaf = Split-Path -Path $file.Path -Leaf
                 if (-not (Test-Path -LiteralPath $file.Path)) {
                     New-ADLabFinding -Area 'GPO' -Item $gpo.Name -Issue "$leaf is missing"

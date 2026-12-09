@@ -30,8 +30,12 @@ function New-ADLabGroup {
 
     foreach ($item in $Group) {
         foreach ($parentName in $item.MemberOf) {
-            $members = @(Get-ADGroupMember -Identity $parentName -ErrorAction SilentlyContinue |
-                    ForEach-Object -Process { $_.SamAccountName })
+            # Look the parent up with -Filter: -Identity throws a terminating error for a group that
+            # does not exist yet (a fresh domain under -WhatIf), whatever -ErrorAction says.
+            $members = @()
+            if (Get-ADGroup -Filter "SamAccountName -eq '$parentName'") {
+                $members = @(Get-ADGroupMember -Identity $parentName | ForEach-Object -Process { $_.SamAccountName })
+            }
             if ($members -contains $item.Name) { continue }
             if ($PSCmdlet.ShouldProcess($parentName, "Add member $($item.Name)")) {
                 Add-ADGroupMember -Identity $parentName -Members $item.Name

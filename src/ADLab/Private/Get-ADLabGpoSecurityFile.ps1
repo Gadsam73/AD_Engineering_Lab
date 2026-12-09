@@ -18,7 +18,12 @@ function Get-ADLabGpoSecurityFile {
     if ($UserRights.Count -gt 0 -or $AuditPolicy.Count -gt 0) {
         $rights = @{}
         foreach ($right in $UserRights.Keys) {
-            $rights[$right] = @($UserRights[$right] | ForEach-Object -Process { (Get-ADGroup -Identity $_).SID.Value })
+            $rights[$right] = @(foreach ($name in $UserRights[$right]) {
+                    # -Filter returns nothing for a missing group; -Identity would throw an AD error.
+                    $group = Get-ADGroup -Filter "SamAccountName -eq '$name'"
+                    if (-not $group) { throw "Group '$name' (for $right) does not exist." }
+                    $group.SID.Value
+                })
         }
         $registry = @{}
         if ($AuditPolicy.Count -gt 0) {
